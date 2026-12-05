@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Mudline GP — Forest Dirt Racing</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main class="stage">
+  <canvas id="game" width="1024" height="768"></canvas>
+  <button id="btn-start" type="button">START</button>
+  <div class="touch-controls" aria-hidden="true">
+    <div class="touch-left">
+      <button id="btn-left" type="button">◀</button>
+      <button id="btn-right" type="button">▶</button>
+    </div>
+    <div class="touch-right">
+      <button id="btn-brake" type="button">BRAKE</button>
+      <button id="btn-nitro" type="button">NITRO</button>
+      <button id="btn-gas" type="button">GAS</button>
+    </div>
+  </div>
+</main>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
