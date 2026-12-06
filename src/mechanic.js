@@ -1,172 +1,342 @@
-// Mechanic: race simulation. Owns state, events, commands. No DOM, no rendering.
+// mechanic.js — owns race state, car physics, collisions, nitro, laps, events.
+// Presentation layers (cars/effects/hud/sound) only consume state + events.
+(function () {
+  'use strict';
 
-import { pointAt } from './track.js';
-import { createCar, updateCarPhysics, collideCars, launchJump, forwardSpeed } from './physics.js';
-import { aiInput } from './ai.js';
+  var GRAV = 22;
+  var BASE_TOP = 27;        // m/s
+  var NITRO_TOP = 38;
+  var OFFROAD_TOP = 13;
+  var TOTAL_LAPS = 3;
+  var CAR_R = 1.35;
 
-export const TOTAL_LAPS = 3;
+  var RACERS = [
+    { name: 'YOU', color: 0xff7a1a, player: true },
+    { name: 'AZUL', color: 0x2e7fe8 },
+    { name: 'ROJO', color: 0xe83a2e },
+    { name: 'VERDE', color: 0x37b24d },
+    { name: 'VIOLET', color: 0x9b4de8 },
+    { name: 'SOL', color: 0xf2c41c }
+  ];
 
-const RACERS = [
-  { name: 'YOU', color: '#ffd23f', isPlayer: true, skill: 1, lateralBias: 0 },
-  { name: 'RUE', color: '#ff5d5d', skill: 0.985, lateralBias: -1 },
-  { name: 'KODA', color: '#4cc9f0', skill: 0.975, lateralBias: 1 },
-  { name: 'FERN', color: '#80ed99', skill: 0.965, lateralBias: -0.5 },
-  { name: 'BRAM', color: '#ff9f1c', skill: 0.955, lateralBias: 0.5 },
-  { name: 'OTTO', color: '#c77dff', skill: 0.945, lateralBias: 0 },
-];
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-export function createRace(track) {
-  const listeners = [];
-  const emit = (type, data = {}) => { for (const fn of listeners) fn({ type, ...data }); };
+  function createRace(track, inputProvider) {
+    var race = {
+      track: track,
+      phase: 'menu',           // menu | countdown | racing | finished
+      paused: false,
+      time: 0,
+      countdownT: 0,
+      countdownShown: 4,
+      cars: [],
+      events: [],
+      results: [],
+      stats: { takedownsByPlayer: 0, playerMaxAir: 0, playerTopSpeed: 0, playerTopSpeedNitro: 0, bumps: 0 }
+    };
 
-  const state = {
-    phase: 'title', // title | countdown | racing | paused | finished
-    countdown: 3.2,
-    raceTime: 0,
-    lap: 1,
-    cars: [],
-    player: null,
-    results: [],
-    bestRank: 6,
-    input: { steer: 0, throttle: 0, nitro: false },
-    stats: { overtakes: 0, takedowns: 0, bigAirs: 0, nitroUses: 0 },
-  };
+    function makeCar(i) {
+      var r = RACERS[i];
+      return {
+        id: i, name: r.name, color: r.color, isPlayer: !!r.player,
+        x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0,
+        vF: 0, vL: 0, vy: 0, airborne: false, airTime: 0,
+        s: 0, sIdx: 0, lateral: 0, lapCount: 0, progress: 0,
+        nitro: 30, nitroActive: false, drifting: false,
+        spinTimer: 0, spinDir: 1, offroad: false,
+        finished: false, finishTime: 0, position: i + 1,
+        steerVis: 0, pitchVis: 0, rollVis: 0, wheelSpin: 0,
+        prevS: 0, prevVy: 0, bumpCooldown: 0
+      };
+    }
+    for (var i = 0; i < RACERS.length; i++) race.cars.push(makeCar(i));
+    race.player = race.cars[0];
 
-  function placeOnGrid() {
-    state.cars = RACERS.map((r) => createCar(r));
-    state.player = state.cars[0];
-    const order = [state.cars[1], state.cars[2], state.cars[3], state.cars[4], state.cars[5], state.cars[0]];
-    order.forEach((car, i) => {
-      const row = Math.floor(i / 2);
-      const col = i % 2 === 0 ? -34 : 34;
-      const index = track.count - 8 - row * 7;
-      const p = pointAt(track, index, col);
-      car.x = p.x; car.y = p.y; car.angle = p.angle;
-      car.trackIndex = index;
-      car.progress = -(8 + row * 7);
-      car.rank = i + 1; car.prevRank = i + 1;
-    });
-  }
+    function placeOnGrid() {
+      // player starts 6th (last slot); AI fill slots 0..4
+      var order = [5, 0, 1, 2, 3, 4]; // carId -> slot
+      race.cars.forEach(function (car) {
+        var pose = track.startPose(order[car.id]);
+        car.x = pose.x; car.z = pose.z; car.yaw = pose.yaw;
+        car.s = pose.s; car.prevS = pose.s; car.sIdx = pose.idx; car.lateral = pose.lateral;
+        car.y = track.groundHeight(pose.s, pose.lateral);
+        car.vx = 0; car.vz = 0; car.vF = 0; car.vL = 0; car.vy = 0; car.prevVy = 0;
+        car.airborne = false; car.airTime = 0; car.lapCount = 0;
+        car.progress = pose.s;
+        car.nitro = 30; car.nitroActive = false; car.drifting = false;
+        car.spinTimer = 0; car.finished = false; car.finishTime = 0;
+        car.steerVis = 0; car.pitchVis = 0; car.rollVis = 0; car.bumpCooldown = 0;
+      });
+      computePositions(true);
+    }
 
-  function reset() {
-    state.raceTime = 0;
-    state.lap = 1;
-    state.results = [];
-    state.bestRank = 6;
-    state.stats = { overtakes: 0, takedowns: 0, bigAirs: 0, nitroUses: 0 };
-    placeOnGrid();
-  }
+    function emit(ev) { race.events.push(ev); }
 
-  function updateRanks() {
-    const sorted = [...state.cars].sort((a, b) => {
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
-      if (a.finished) return -1;
-      if (b.finished) return 1;
-      return b.progress - a.progress;
-    });
-    sorted.forEach((car, i) => { car.prevRank = car.rank; car.rank = i + 1; });
-  }
+    function computePositions(silent) {
+      var sorted = race.cars.slice().sort(function (a, b) {
+        if (a.finished && b.finished) return a.finishTime - b.finishTime;
+        if (a.finished) return -1;
+        if (b.finished) return 1;
+        return b.progress - a.progress;
+      });
+      var prevPlayerPos = race.player.position;
+      sorted.forEach(function (car, idx) { car.position = idx + 1; });
+      if (!silent && race.phase === 'racing') {
+        var p = race.player.position;
+        if (p < prevPlayerPos) {
+          if (p === 1) emit({ type: 'lead' });
+          else emit({ type: 'overtake', position: p });
+        }
+      }
+      return sorted;
+    }
 
-  function checkRamps(car) {
-    if (car.airTimer > 0) return;
-    for (const ramp of track.ramps) {
-      const d = Math.abs(((car.trackIndex - ramp) % track.count + track.count) % track.count);
-      const near = d < 2 || d > track.count - 2;
-      if (near && Math.abs(forwardSpeed(car)) > 175 && !car.offroad) {
-        const duration = launchJump(car, Math.abs(forwardSpeed(car)));
-        if (car.isPlayer && duration > 0.62) { state.stats.bigAirs++; emit('bigair', { car }); }
-        return;
+    function stepCar(car, input, dt) {
+      var fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+      var rx = -Math.cos(car.yaw), rz = Math.sin(car.yaw); // car right (screen right)
+      car.vF = car.vx * fx + car.vz * fz;
+      car.vL = car.vx * rx + car.vz * rz;
+
+      var spinning = car.spinTimer > 0;
+      if (spinning) {
+        car.spinTimer -= dt;
+        car.yaw += car.spinDir * 6.5 * dt * (0.35 + 0.65 * Math.max(0, car.spinTimer / 1.8));
+        car.vF *= Math.max(0, 1 - 2.2 * dt);
+        car.vL *= Math.max(0, 1 - 2.2 * dt);
+        car.drifting = false;
+        car.nitroActive = false;
+      } else {
+        var speedFactor = clamp(Math.abs(car.vF) / 6, 0, 1) * (1 - 0.3 * clamp(Math.abs(car.vF) / 34, 0, 1));
+        var steerRate = 2.0 * speedFactor * (input.drift ? 1.45 : 1) * (car.airborne ? 0.35 : 1);
+        car.yaw -= input.steer * steerRate * dt * (car.vF < -0.5 ? -1 : 1);
+        car.steerVis += ((input.steer * 0.5) - car.steerVis) * Math.min(1, dt * 10);
+
+        car.nitroActive = !!(input.nitro && car.nitro > 0 && car.vF > 1);
+        if (car.nitroActive) car.nitro = Math.max(0, car.nitro - 38 * dt);
+
+        var top = car.offroad ? OFFROAD_TOP : (car.nitroActive ? NITRO_TOP : BASE_TOP);
+        if (!car.airborne) {
+          if (input.throttle > 0) {
+            var accel = 13.5 * clamp(1 - car.vF / (top * 1.12), 0.12, 1) + (car.nitroActive ? 9 : 0);
+            car.vF += accel * dt;
+          } else if (input.throttle < 0) {
+            if (car.vF > 0.5) car.vF -= 24 * dt;
+            else car.vF = Math.max(-8, car.vF - 9 * dt);
+          } else {
+            car.vF -= car.vF * 0.35 * dt;
+            if (Math.abs(car.vF) < 0.4) car.vF = 0;
+          }
+          if (input.drift && car.vF > 4) car.vF -= 4.5 * dt;
+          if (car.offroad) car.vF -= car.vF * 0.8 * dt;
+        }
+
+        var wantDrift = !!(input.drift && car.vF > 7 && Math.abs(input.steer) > 0.25 && !car.airborne);
+        var grip = wantDrift ? 1.1 : 7.5;
+        car.vL *= Math.max(0, 1 - grip * dt);
+        car.drifting = wantDrift && Math.abs(car.vL) > 1.6;
+        if (car.drifting) car.nitro = Math.min(100, car.nitro + 20 * dt);
+      }
+
+      fx = Math.sin(car.yaw); fz = Math.cos(car.yaw);
+      rx = -Math.cos(car.yaw); rz = Math.sin(car.yaw);
+      car.vx = fx * car.vF + rx * car.vL;
+      car.vz = fz * car.vF + rz * car.vL;
+      car.x += car.vx * dt;
+      car.z += car.vz * dt;
+      car.wheelSpin += (car.vF / 0.42) * dt;
+
+      var near = track.nearest(car.x, car.z, car.sIdx);
+      car.prevS = car.s;
+      car.s = near.s; car.sIdx = near.idx; car.lateral = near.lateral;
+      car.offroad = Math.abs(car.lateral) > track.halfWidth + 0.4;
+
+      var wall = track.bankOut + 0.7;
+      if (Math.abs(car.lateral) > wall) {
+        var smp = track.sampleAt(car.s);
+        var sign = car.lateral > 0 ? 1 : -1;
+        car.x = smp.x + smp.nx * sign * wall;
+        car.z = smp.z + smp.nz * sign * wall;
+        car.lateral = sign * wall;
+        car.vF *= 0.9;
+        car.vL *= 0.3;
+        car.vx = fx * car.vF + rx * car.vL;
+        car.vz = fz * car.vF + rz * car.vL;
+      }
+
+      var groundY = track.groundHeight(car.s, car.lateral);
+      if (!car.airborne) {
+        var ballisticY = car.y + car.prevVy * dt - 0.5 * GRAV * dt * dt;
+        if (car.prevVy > 1.2 && ballisticY > groundY + 0.03) {
+          car.airborne = true;
+          car.airTime = 0;
+          car.vy = car.prevVy - GRAV * dt;
+          car.y = ballisticY;
+        } else {
+          car.vy = dt > 0 ? (groundY - car.y) / dt : 0;
+          car.prevVy = car.vy;
+          car.y = groundY;
+        }
+      }
+      if (car.airborne) {
+        car.vy -= GRAV * dt;
+        car.y += car.vy * dt;
+        car.airTime += dt;
+        if (car.y <= groundY) {
+          car.y = groundY;
+          car.airborne = false;
+          car.prevVy = 0; car.vy = 0;
+          emit({ type: 'land', carId: car.id, airTime: car.airTime, x: car.x, y: car.y, z: car.z });
+          if (car.isPlayer) {
+            if (car.airTime > race.stats.playerMaxAir) race.stats.playerMaxAir = car.airTime;
+            if (car.airTime > 0.55) emit({ type: 'bigair', airTime: car.airTime });
+          }
+          car.airTime = 0;
+        }
+      }
+
+      var ahead = track.groundHeight(car.s + 2.2, car.lateral);
+      var behind = track.groundHeight(car.s - 2.2, car.lateral);
+      var targetPitch = car.airborne ? clamp(-car.vy * 0.012, -0.3, 0.35) : Math.atan2(behind - ahead, 4.4);
+      car.pitchVis += (targetPitch - car.pitchVis) * Math.min(1, dt * 8);
+      var targetRoll = clamp(-car.vL * 0.02, -0.22, 0.22);
+      car.rollVis += (targetRoll - car.rollVis) * Math.min(1, dt * 8);
+
+      var L = track.length;
+      if (car.prevS > L * 0.85 && car.s < L * 0.15 && car.vF > -1) {
+        car.lapCount++;
+        // grid sits before the line: crossing 1 starts lap 1, crossing 4 finishes lap 3
+        if (!car.finished && car.lapCount > TOTAL_LAPS) {
+          car.finished = true;
+          car.finishTime = race.time;
+          emit({ type: 'carfinish', carId: car.id });
+        } else if (car.isPlayer && race.phase === 'racing' && car.lapCount >= 2) {
+          emit({ type: 'lap', lap: Math.min(TOTAL_LAPS, car.lapCount) });
+        }
+      } else if (car.prevS < L * 0.15 && car.s > L * 0.85 && car.vF < 1) {
+        car.lapCount = Math.max(-1, car.lapCount - 1);
+      }
+      car.progress = car.lapCount * L + car.s;
+
+      if (car.bumpCooldown > 0) car.bumpCooldown -= dt;
+
+      if (car.isPlayer) {
+        var spd = Math.abs(car.vF);
+        if (spd > race.stats.playerTopSpeed) race.stats.playerTopSpeed = spd;
+        if (car.nitroActive && spd > race.stats.playerTopSpeedNitro) race.stats.playerTopSpeedNitro = spd;
       }
     }
-  }
 
-  function stepRace(dt) {
-    state.raceTime += dt;
-    const { player } = state;
-    if (state.input.nitro && player.nitro > 0 && !player.nitroActive) {
-      state.stats.nitroUses++;
-      emit('nitro', { car: player });
-    }
-    updateCarPhysics(player, state.input, dt, track);
-    for (const car of state.cars) {
-      if (car.isPlayer) continue;
-      updateCarPhysics(car, aiInput(car, track, player.progress, state.raceTime), dt, track);
-    }
-    for (const car of state.cars) checkRamps(car);
+    function collisions() {
+      for (var i = 0; i < race.cars.length; i++) {
+        for (var j = i + 1; j < race.cars.length; j++) {
+          var a = race.cars[i], b = race.cars[j];
+          if (Math.abs(a.y - b.y) > 1.4) continue;
+          var dx = b.x - a.x, dz = b.z - a.z;
+          var d2 = dx * dx + dz * dz;
+          var minD = CAR_R * 2;
+          if (d2 >= minD * minD || d2 === 0) continue;
+          var d = Math.sqrt(d2);
+          var nx = dx / d, nz = dz / d;
+          var overlap = minD - d;
+          a.x -= nx * overlap * 0.5; a.z -= nz * overlap * 0.5;
+          b.x += nx * overlap * 0.5; b.z += nz * overlap * 0.5;
 
-    for (let i = 0; i < state.cars.length; i++) {
-      for (let j = i + 1; j < state.cars.length; j++) {
-        const a = state.cars[i], b = state.cars[j];
-        const event = collideCars(a, b);
-        if (event === 'takedown') {
-          const victim = a.spinTimer > 0 ? a : b;
-          const attacker = victim === a ? b : a;
-          if (attacker.isPlayer) state.stats.takedowns++;
-          emit('takedown', { victim, attacker, x: victim.x, y: victim.y });
-        } else if (event === 'bump') {
-          emit('bump', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+          var takedownDone = false;
+          var pairs = [[a, b], [b, a]];
+          for (var k = 0; k < 2 && !takedownDone; k++) {
+            var atk = pairs[k][0], vic = pairs[k][1];
+            var afx = Math.sin(atk.yaw), afz = Math.cos(atk.yaw);
+            var toVic = (vic.x - atk.x) * afx + (vic.z - atk.z) * afz;
+            var speedDiff = atk.vF - vic.vF;
+            if (vic.spinTimer <= 0 && atk.spinTimer <= 0 && speedDiff > 6.5 && atk.vF > 11 && toVic > 0.4) {
+              vic.spinTimer = 1.8;
+              var latOff = (vic.x - atk.x) * (-Math.cos(atk.yaw)) + (vic.z - atk.z) * Math.sin(atk.yaw);
+              vic.spinDir = latOff >= 0 ? 1 : -1;
+              vic.vF *= 0.35; vic.vL += latOff >= 0 ? 3 : -3;
+              atk.nitro = Math.min(100, atk.nitro + 35);
+              atk.vF *= 0.94;
+              takedownDone = true;
+              if (atk.isPlayer) race.stats.takedownsByPlayer++;
+              emit({ type: 'takedown', attackerId: atk.id, victimId: vic.id, x: vic.x, y: vic.y, z: vic.z });
+            }
+          }
+          if (!takedownDone) {
+            var closing = Math.abs((a.vx - b.vx) * nx + (a.vz - b.vz) * nz);
+            a.vF *= 0.95; b.vF *= 0.95;
+            a.vx = Math.sin(a.yaw) * a.vF + (-Math.cos(a.yaw)) * a.vL;
+            a.vz = Math.cos(a.yaw) * a.vF + Math.sin(a.yaw) * a.vL;
+            b.vx = Math.sin(b.yaw) * b.vF + (-Math.cos(b.yaw)) * b.vL;
+            b.vz = Math.cos(b.yaw) * b.vF + Math.sin(b.yaw) * b.vL;
+            if ((a.isPlayer || b.isPlayer) && closing > 3 && race.player.bumpCooldown <= 0) {
+              race.player.bumpCooldown = 0.5;
+              race.stats.bumps++;
+              emit({ type: 'bump', x: (a.x + b.x) / 2, y: a.y, z: (a.z + b.z) / 2, strength: closing });
+            }
+          }
         }
       }
     }
 
-    for (const car of state.cars) {
-      if (car.justLanded) emit('landed', { car });
-      if (!car.finished && car.progress >= TOTAL_LAPS * track.count) {
-        car.finished = true;
-        car.finishTime = state.raceTime;
-        emit('carfinished', { car });
+    race.start = function () {
+      placeOnGrid();
+      race.time = 0;
+      race.paused = false;
+      race.results = [];
+      race.stats = { takedownsByPlayer: 0, playerMaxAir: 0, playerTopSpeed: 0, playerTopSpeedNitro: 0, bumps: 0 };
+      race.phase = 'countdown';
+      race.countdownT = 3.2;
+      race.countdownShown = 4;
+    };
+
+    race.togglePause = function () {
+      if (race.phase === 'racing' || race.phase === 'countdown') {
+        race.paused = !race.paused;
+        emit({ type: race.paused ? 'pause' : 'resume' });
       }
-    }
+    };
 
-    updateRanks();
-    if (player.rank < state.bestRank) {
-      state.bestRank = player.rank;
-      state.stats.overtakes++;
-      emit(player.rank === 1 ? 'lead' : 'overtake', { car: player });
-    }
-    state.lap = Math.min(TOTAL_LAPS, Math.floor(Math.max(player.progress, 0) / track.count) + 1);
+    race.step = function (dt) {
+      if (race.paused) return;
+      if (race.phase === 'countdown') {
+        race.countdownT -= dt;
+        var shown = Math.ceil(race.countdownT);
+        if (shown !== race.countdownShown && shown >= 0) {
+          race.countdownShown = shown;
+          emit({ type: 'countdown', value: shown });
+        }
+        if (race.countdownT <= 0) {
+          race.phase = 'racing';
+          race.time = 0;
+          emit({ type: 'go' });
+        }
+        return;
+      }
+      if (race.phase !== 'racing') return;
+      race.time += dt;
+      race.cars.forEach(function (car) {
+        var input = inputProvider(car, race) || { throttle: 0, steer: 0, nitro: false, drift: false };
+        stepCar(car, input, dt);
+      });
+      collisions();
+      computePositions(false);
+      if (race.player.finished) {
+        race.phase = 'finished';
+        race.results = computePositions(true).map(function (car) {
+          return { id: car.id, name: car.name, isPlayer: car.isPlayer, time: car.finished ? car.finishTime : null };
+        });
+        emit({ type: 'racefinish', results: race.results });
+      }
+    };
 
-    if (player.finished && state.phase === 'racing') {
-      state.phase = 'finished';
-      updateRanks();
-      state.results = [...state.cars].sort((a, b) => a.rank - b.rank);
-      emit('finish', { car: player, rank: player.rank });
-    }
+    race.drainEvents = function () {
+      var evs = race.events;
+      race.events = [];
+      return evs;
+    };
+
+    placeOnGrid();
+    return race;
   }
 
-  reset();
-
-  return {
-    state,
-    onEvent(fn) { listeners.push(fn); },
-    setInput(input) { state.input = input; },
-    start() {
-      reset();
-      state.phase = 'countdown';
-      state.countdown = 3.2;
-    },
-    togglePause() {
-      if (state.phase === 'racing') state.phase = 'paused';
-      else if (state.phase === 'paused') state.phase = 'racing';
-    },
-    step(dt) {
-      if (state.phase === 'countdown') {
-        state.countdown -= dt;
-        if (state.countdown <= 0) { state.phase = 'racing'; emit('go'); }
-      } else if (state.phase === 'racing') {
-        stepRace(dt);
-      }
-    },
-    // Deterministic staging for screenshots/capture (not gameplay).
-    debug: {
-      place(car, index, lateral, speed) {
-        const p = pointAt(track, index, lateral);
-        car.x = p.x; car.y = p.y; car.angle = p.angle;
-        car.vx = Math.cos(p.angle) * speed; car.vy = Math.sin(p.angle) * speed;
-        car.trackIndex = index; car.progress = index;
-      },
-      updateRanks,
-      setPhase(phase) { state.phase = phase; },
-    },
-  };
-}
+  window.MudMechanic = { createRace: createRace, TOTAL_LAPS: TOTAL_LAPS, BASE_TOP: BASE_TOP, NITRO_TOP: NITRO_TOP };
+})();

@@ -1,271 +1,248 @@
-// Shell: input, camera, event-driven presentation (popups, particles, sound, shake).
+// main.js — boot, input, chase camera, fixed-step loop, test hooks.
+(function () {
+  'use strict';
 
-import { buildTrack, WORLD } from './track.js';
-import { createRace, TOTAL_LAPS } from './mechanic.js';
-import { forwardSpeed, speedKmh } from './physics.js';
-import { aiInput } from './ai.js';
-import { createEffects, spawnDust, spawnSparks, spawnSmoke, burstConfetti, updateEffects } from './effects.js';
-import { buildWorldCanvas, drawScene, drawWhitebox } from './render.js';
-import { SoundEngine } from './sound.js';
+  var params = new URLSearchParams(location.search);
+  var WHITEBOX = params.has('whitebox');
+  var AUTOPILOT = params.has('autopilot') || params.has('demo');
 
-const VIEW = { width: 1024, height: 768 };
-const canvas = document.getElementById('game');
-canvas.width = VIEW.width;
-canvas.height = VIEW.height;
-const ctx = canvas.getContext('2d');
+  // --- renderer / scene ---
+  var container = document.getElementById('game');
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = !WHITEBOX;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  container.appendChild(renderer.domElement);
 
-const params = new URLSearchParams(location.search);
-if (params.has('shot') || params.has('whitebox') || params.has('capture')) {
-  document.body.style.display = 'block';
-  document.querySelector('.stage').style.width = '1024px';
-  const c = document.getElementById('game');
-  c.style.width = '1024px';
-  c.style.height = '768px';
-}
-const whitebox = params.has('whitebox');
-const autoplay = params.has('autoplay');
-const seekSeconds = Number(params.get('seek') || 0);
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(WHITEBOX ? 0xbbbbbb : 0x87b5d9);
+  scene.fog = new THREE.Fog(WHITEBOX ? 0xbbbbbb : 0xa8c8e4, 120, 420);
 
-const track = buildTrack();
-const world = buildWorldCanvas(track);
-const race = createRace(track);
-const sound = new SoundEngine();
-let fx = createEffects();
-let popup = null;
-let camera = { x: 0, y: 0 };
-let shake = 0;
-let flash = 0;
-let lastTime = performance.now();
+  var camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 900);
+  camera.position.set(0, 8, -14);
 
-const keys = {};
-const touch = { left: false, right: false, gas: false, brake: false, nitro: false };
+  var hemi = new THREE.HemisphereLight(0xcfe8ff, 0x6a7d4f, WHITEBOX ? 1.2 : 0.85);
+  scene.add(hemi);
+  var sun = new THREE.DirectionalLight(0xfff2d8, WHITEBOX ? 0.6 : 2.0);
+  sun.castShadow = !WHITEBOX;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -45; sun.shadow.camera.right = 45;
+  sun.shadow.camera.top = 45; sun.shadow.camera.bottom = -45;
+  sun.shadow.camera.near = 5; sun.shadow.camera.far = 180;
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.6;
+  scene.add(sun);
+  scene.add(sun.target);
 
-function showPopup(text, color = '#ffd23f') {
-  popup = { text, color, age: 0, life: 1.5 };
-}
+  // --- world ---
+  var track = window.MudTrack.buildTrack(scene, { whitebox: WHITEBOX });
+  var effects = window.MudEffects.createEffects(scene, WHITEBOX);
+  var sound = window.MudSound.createSound();
 
-// Presentation consumes mechanic events only.
-race.onEvent((e) => {
-  const s = race.state;
-  if (e.type === 'go') { showPopup('GO!', '#80ed99'); sound.beep(880, 0.15); }
-  else if (e.type === 'nitro') showPopup('NITRO!', '#5ac8ff');
-  else if (e.type === 'bigair') showPopup('BIG AIR!', '#4cc9f0');
-  else if (e.type === 'overtake') { showPopup('OVERTAKE!'); sound.beep(660); }
-  else if (e.type === 'lead') { showPopup('TAKES THE LEAD!', '#80ed99'); sound.beep(880); }
-  else if (e.type === 'takedown') {
-    spawnSparks(fx, e.x, e.y, 22);
-    spawnSmoke(fx, e.x, e.y, 12);
-    showPopup('TAKEDOWN!', '#ff5d5d');
-    sound.crash(true);
-    shake = Math.min(1, shake + 0.7);
-    flash = 0.35;
-  } else if (e.type === 'bump') {
-    spawnSparks(fx, e.x, e.y, 6);
-    sound.crash(false);
-    shake = Math.min(1, shake + 0.25);
-  } else if (e.type === 'landed') {
-    spawnDust(fx, e.car.x, e.car.y, e.car.angle, 10);
-  } else if (e.type === 'finish') {
-    burstConfetti(fx, s.player.x, s.player.y);
-    sound.beep(990, 0.2);
+  var keys = {};
+  var touchInput = { throttle: 0, steer: 0, nitro: false, drift: false };
+  var autopilot = AUTOPILOT;
+
+  function playerInput() {
+    if (autopilot) return window.MudAI.drive(race.player, race);
+    var steer = 0;
+    if (keys.ArrowLeft || keys.KeyA) steer -= 1;
+    if (keys.ArrowRight || keys.KeyD) steer += 1;
+    var throttle = 0;
+    if (keys.ArrowUp || keys.KeyW) throttle = 1;
+    if (keys.ArrowDown || keys.KeyS) throttle = -1;
+    return {
+      throttle: throttle || touchInput.throttle,
+      steer: steer || touchInput.steer,
+      nitro: !!(keys.ShiftLeft || keys.ShiftRight || touchInput.nitro),
+      drift: !!(keys.Space || touchInput.drift)
+    };
   }
-});
 
-function playerInput() {
-  const left = keys.ArrowLeft || keys.KeyA || touch.left;
-  const right = keys.ArrowRight || keys.KeyD || touch.right;
-  const gas = keys.ArrowUp || keys.KeyW || touch.gas;
-  const brake = keys.ArrowDown || keys.KeyS || touch.brake;
-  const nitro = keys.ShiftLeft || keys.ShiftRight || keys.Space || touch.nitro;
-  return {
-    steer: (left ? -1 : 0) + (right ? 1 : 0),
-    throttle: (gas ? 1 : 0) + (brake ? -1 : 0),
-    nitro: Boolean(nitro),
-  };
-}
+  var race = window.MudMechanic.createRace(track, function (car) {
+    return car.isPlayer ? playerInput() : window.MudAI.drive(car, race);
+  });
 
-function updateCamera(dt) {
-  const p = race.state.player;
-  const lookX = p.x + p.vx * 0.32 - VIEW.width / 2;
-  const lookY = p.y + p.vy * 0.32 - VIEW.height / 2;
-  const t = dt > 0 ? 1 - Math.exp(-6 * dt) : 1;
-  camera.x += (lookX - camera.x) * t;
-  camera.y += (lookY - camera.y) * t;
-  camera.x = Math.max(0, Math.min(WORLD.width - VIEW.width, camera.x));
-  camera.y = Math.max(0, Math.min(WORLD.height - VIEW.height, camera.y));
-}
+  var carMeshes = race.cars.map(function (car) {
+    var m = window.MudCars.buildCar(car, WHITEBOX);
+    scene.add(m);
+    return m;
+  });
 
-function frame(now) {
-  const dt = Math.min((now - lastTime) / 1000, 0.05);
-  lastTime = now;
-  const s = race.state;
-  race.setInput(autoplay ? aiInput(s.player, track, s.player.progress, s.raceTime) : playerInput());
-  if (!params.has('shot')) race.step(dt); // shot staging renders a frozen scene
-  if (s.phase === 'racing') {
-    for (const car of s.cars) {
-      const speed = Math.abs(forwardSpeed(car));
-      if (speed > 60 && car.airTimer <= 0) spawnDust(fx, car.x, car.y, car.angle, car.drifting ? 3 : 1);
+  var hud = window.MudHud.createHud({
+    onStart: function () { sound.init(); race.start(); hud.setPhase('countdown'); },
+    onResume: function () { race.togglePause(); }
+  });
+  hud.setPhase('menu');
+
+  // --- input wiring ---
+  window.addEventListener('keydown', function (e) {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].indexOf(e.code) >= 0) e.preventDefault();
+    keys[e.code] = true;
+    if (e.code === 'KeyM') hud.setMuted(sound.toggleMute());
+    if ((e.code === 'KeyP' || e.code === 'Escape') && !e.repeat) race.togglePause();
+    if (e.code === 'Enter' && race.phase === 'menu') { sound.init(); race.start(); hud.setPhase('countdown'); }
+  });
+  window.addEventListener('keyup', function (e) { keys[e.code] = false; });
+
+  function bindTouch(id, on, off) {
+    var b = document.getElementById(id);
+    if (!b) return;
+    var start = function (e) { e.preventDefault(); b.classList.add('on'); on(); };
+    var end = function (e) { e.preventDefault(); b.classList.remove('on'); off(); };
+    b.addEventListener('pointerdown', start);
+    b.addEventListener('pointerup', end);
+    b.addEventListener('pointerleave', end);
+    b.addEventListener('pointercancel', end);
+  }
+  bindTouch('t-left', function () { touchInput.steer = -1; }, function () { if (touchInput.steer < 0) touchInput.steer = 0; });
+  bindTouch('t-right', function () { touchInput.steer = 1; }, function () { if (touchInput.steer > 0) touchInput.steer = 0; });
+  bindTouch('t-gas', function () { touchInput.throttle = 1; }, function () { if (touchInput.throttle > 0) touchInput.throttle = 0; });
+  bindTouch('t-brake', function () { touchInput.throttle = -1; }, function () { if (touchInput.throttle < 0) touchInput.throttle = 0; });
+  bindTouch('t-nitro', function () { touchInput.nitro = true; }, function () { touchInput.nitro = false; });
+  bindTouch('t-drift', function () { touchInput.drift = true; }, function () { touchInput.drift = false; });
+  if ('ontouchstart' in window) hud.showTouch(true);
+
+  window.addEventListener('resize', function () {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // --- camera ---
+  var camPos = new THREE.Vector3(0, 8, -14);
+  var camInit = false;
+  function updateCamera(dt, t) {
+    var p = race.player;
+    var fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    var desired, look;
+    if (race.phase === 'menu' || race.phase === 'finished') {
+      var a = t * 0.25;
+      desired = new THREE.Vector3(p.x + Math.cos(a) * 11, p.y + 3.6, p.z + Math.sin(a) * 11);
+      look = new THREE.Vector3(p.x, p.y + 1, p.z);
+      if (race.phase === 'menu') { camPos.copy(desired); camInit = true; }
+      else camPos.lerp(desired, 1 - Math.exp(-dt * 2));
+    } else {
+      desired = new THREE.Vector3(p.x - fx * 8.6, p.y + 3.1, p.z - fz * 8.6);
+      if (!camInit) { camPos.copy(desired); camInit = true; }
+      var k = 1 - Math.exp(-dt * 5);
+      camPos.lerp(desired, k);
+      // keep camera off the ground
+      var near = track.nearest(camPos.x, camPos.z, p.sIdx);
+      var minY = track.groundHeight(near.s, near.lateral) + 0.8;
+      if (camPos.y < minY) camPos.y = minY;
+      if (camPos.y < p.y + 1.1) camPos.y = p.y + 1.1;
+      look = new THREE.Vector3(p.x + fx * 7, p.y + 1.3, p.z + fz * 7);
+    }
+    camera.position.copy(camPos);
+    camera.lookAt(look);
+    var targetFov = p.nitroActive ? 70 : 62;
+    if (Math.abs(camera.fov - targetFov) > 0.1) {
+      camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 5);
+      camera.updateProjectionMatrix();
     }
   }
-  if (popup) {
-    popup.age += dt;
-    if (popup.age > popup.life) popup = null;
-  }
-  updateEffects(fx, dt);
-  shake = Math.max(0, shake - dt * 2.2);
-  flash = Math.max(0, flash - dt * 1.8);
-  document.getElementById('btn-start').style.display = (s.phase === 'title' || s.phase === 'finished') ? 'block' : 'none';
-  updateCamera(dt);
-  sound.update(speedKmh(s.player), s.player.drifting, s.phase === 'racing');
-  const shakeX = shake > 0 ? (Math.random() - 0.5) * 14 * shake : 0;
-  const shakeY = shake > 0 ? (Math.random() - 0.5) * 14 * shake : 0;
-  const view = {
-    world, track, cars: s.cars, player: s.player,
-    camera: { x: camera.x + shakeX, y: camera.y + shakeY },
-    fx, view: VIEW, phase: s.phase, countdown: s.countdown,
-    raceTime: s.raceTime, lap: s.lap, popup, results: s.results,
-    speedLines: s.phase === 'racing' && (speedKmh(s.player) > 200 || s.player.nitroActive),
-    flash,
-  };
-  if (whitebox) drawWhitebox(ctx, view); else drawScene(ctx, view);
-  requestAnimationFrame(frame);
-}
 
-// --- Screenshot staging (deterministic scenes for captures) ---
-function setupShot(name) {
-  race.start();
-  race.debug.setPhase('racing');
-  const s = race.state;
-  s.raceTime = 42.5;
-  const cars = s.cars, player = s.player;
-  const place = race.debug.place;
-  if (name === 'race') {
-    place(player, 134, -20, 300);
-    place(cars[5], 126, 26, 240);
-    place(cars[4], 140, -30, 250);
-    place(cars[3], 158, 20, 255);
-    place(cars[2], 175, -14, 260);
-    place(cars[1], 190, 24, 265);
-    player.nitro = 64;
-    showPopup('OVERTAKE!');
-    race.debug.updateRanks();
-    player.rank = 5;
-  } else if (name === 'takedown') {
-    place(player, 210, 0, 330);
-    place(cars[4], 216, 4, 150);
-    place(cars[3], 235, -25, 250);
-    place(cars[2], 252, 20, 260);
-    place(cars[1], 270, -18, 265);
-    place(cars[5], 196, 30, 230);
-    cars[4].spinTimer = 1.1; cars[4].spinVel = 9;
-    spawnSparks(fx, cars[4].x, cars[4].y, 26);
-    spawnSmoke(fx, cars[4].x, cars[4].y, 14);
-    showPopup('TAKEDOWN!', '#ff5d5d');
-    shake = 0.5;
-    race.debug.updateRanks();
-  } else if (name === 'winner') {
-    place(player, 6, 0, 120);
-    place(cars[1], track.count - 30, -20, 200);
-    place(cars[2], track.count - 60, 22, 195);
-    place(cars[3], track.count - 90, -16, 190);
-    place(cars[4], track.count - 120, 18, 185);
-    place(cars[5], track.count - 150, -22, 180);
-    player.progress = TOTAL_LAPS * track.count + 6;
-    player.finished = true;
-    player.finishTime = 118.4;
-    s.raceTime = 118.4;
-    s.lap = 3;
-    race.debug.updateRanks();
-    s.results = [...cars].sort((a, b) => a.rank - b.rank);
-    race.debug.setPhase('finished');
-    burstConfetti(fx, player.x, player.y);
-  }
-  updateCamera(0);
-}
+  // --- loop ---
+  var STEP = 1 / 60;
+  var acc = 0, last = performance.now(), simT = 0;
+  var phaseShown = 'menu';
 
-window.addEventListener('keydown', (e) => {
-  keys[e.code] = true;
-  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
-  sound.ensure();
-  const phase = race.state.phase;
-  if (e.code === 'Enter' && (phase === 'title' || phase === 'finished')) { fx = createEffects(); race.start(); sound.ensure(); }
-  if (e.code === 'KeyP') race.togglePause();
-  if (e.code === 'KeyM') sound.toggleMute();
-});
-window.addEventListener('keyup', (e) => { keys[e.code] = false; });
-
-function bindTouch(id, key) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  const on = (e) => { e.preventDefault(); touch[key] = true; sound.ensure(); };
-  const off = (e) => { e.preventDefault(); touch[key] = false; };
-  el.addEventListener('pointerdown', on);
-  el.addEventListener('pointerup', off);
-  el.addEventListener('pointerleave', off);
-  el.addEventListener('pointercancel', off);
-}
-bindTouch('btn-left', 'left');
-bindTouch('btn-right', 'right');
-bindTouch('btn-gas', 'gas');
-bindTouch('btn-brake', 'brake');
-bindTouch('btn-nitro', 'nitro');
-document.getElementById('btn-start').addEventListener('click', () => {
-  const phase = race.state.phase;
-  if (phase === 'title' || phase === 'finished') { fx = createEffects(); race.start(); sound.ensure(); }
-});
-
-// Capture hooks: ?autoplay=1&seek=N fast-forwards the sim deterministically.
-if (autoplay) {
-  race.start();
-  const steps = Math.round(seekSeconds * 60);
-  for (let i = 0; i < steps; i++) {
-    race.setInput(aiInput(race.state.player, track, race.state.player.progress, race.state.raceTime));
-    race.step(1 / 60);
-    if (race.state.phase === 'racing') {
-      for (const car of race.state.cars) {
-        if (Math.abs(forwardSpeed(car)) > 60 && car.airTimer <= 0) spawnDust(fx, car.x, car.y, car.angle, car.drifting ? 3 : 1);
-      }
+  function frame(now) {
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    acc += dt;
+    var steps = 0;
+    while (acc >= STEP && steps < 6) {
+      race.step(STEP);
+      simT += STEP;
+      acc -= STEP;
+      steps++;
     }
-    updateEffects(fx, 1 / 60);
-    if (popup) { popup.age += 1 / 60; if (popup.age > popup.life) popup = null; }
-  }
-  updateCamera(0);
-}
+    if (steps === 6) acc = 0;
 
-// Capture mode: ?capture=N renders N frames (30 fps sim) and writes JPEG data URLs into the DOM.
-if (params.has('capture')) {
-  const total = Number(params.get('capture')) || 90;
-  const frames = [];
-  race.start();
-  for (let f = 0; f < total; f++) {
-    for (let sub = 0; sub < 2; sub++) {
-      race.setInput(aiInput(race.state.player, track, race.state.player.progress, race.state.raceTime));
-      race.step(1 / 60);
-      if (race.state.phase === 'racing') {
-        for (const car of race.state.cars) {
-          if (Math.abs(forwardSpeed(car)) > 60 && car.airTimer <= 0) spawnDust(fx, car.x, car.y, car.angle, car.drifting ? 3 : 1);
-        }
-      }
-      updateEffects(fx, 1 / 60);
-      if (popup) { popup.age += 1 / 60; if (popup.age > popup.life) popup = null; }
-      shake = Math.max(0, shake - (1 / 60) * 2.2);
-      flash = Math.max(0, flash - (1 / 60) * 1.8);
-    }
-    updateCamera(1 / 30);
-    const s = race.state;
-    drawScene(ctx, {
-      world, track, cars: s.cars, player: s.player, camera, fx, view: VIEW,
-      phase: s.phase, countdown: s.countdown, raceTime: s.raceTime, lap: s.lap,
-      popup, results: s.results,
-      speedLines: s.phase === 'racing' && (speedKmh(s.player) > 200 || s.player.nitroActive),
-      flash,
+    var evs = race.drainEvents();
+    evs.forEach(function (ev) {
+      hud.onEvent(ev, race);
+      sound.onEvent(ev);
+      effects.onEvent(ev);
     });
-    frames.push(canvas.toDataURL('image/jpeg', 0.72));
-  }
-  document.body.textContent = JSON.stringify(frames);
-}
+    if (race.phase !== phaseShown) {
+      phaseShown = race.phase;
+      hud.setPhase(race.phase);
+      if (race.phase === 'countdown') camInit = false;
+    }
 
-const shot = params.get('shot');
-if (shot) setupShot(shot);
-updateCamera(0);
-requestAnimationFrame(frame);
+    race.cars.forEach(function (car, i) { window.MudCars.syncCar(carMeshes[i], car, simT); });
+    effects.update(race.paused ? 0 : dt, race);
+    updateCamera(dt, simT);
+    hud.update(race);
+    sound.update(race);
+
+    var p = race.player;
+    sun.position.set(p.x + 45, p.y + 65, p.z + 28);
+    sun.target.position.set(p.x, p.y, p.z);
+
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(frame);
+
+  if (params.has('demo')) {
+    race.start();
+    hud.setPhase('countdown');
+  }
+
+  // --- test hooks (headless validation) ---
+  window.__mudline = {
+    race: race,
+    track: track,
+    start: function () { race.start(); hud.setPhase('countdown'); },
+    setAutopilot: function (v) { autopilot = !!v; },
+    step: function (n) {
+      for (var i = 0; i < n; i++) { race.step(STEP); simT += STEP; }
+    },
+    snapshot: function () {
+      var p = race.player;
+      return {
+        phase: race.phase, paused: race.paused, time: race.time,
+        player: {
+          position: p.position, lapCount: p.lapCount, vF: p.vF, nitro: p.nitro,
+          nitroActive: p.nitroActive, airborne: p.airborne, progress: p.progress,
+          finished: p.finished, finishTime: p.finishTime
+        },
+        stats: race.stats,
+        results: race.results,
+        cars: race.cars.map(function (c) {
+          return { id: c.id, name: c.name, position: c.position, lapCount: c.lapCount, finished: c.finished, spinTimer: c.spinTimer, vF: c.vF };
+        })
+      };
+    },
+    // place player behind AI car 1 at speed for a takedown test
+    setupTakedown: function () {
+      var vic = race.cars[1], atk = race.player;
+      var smp = track.sampleAt(vic.s);
+      atk.x = vic.x - smp.tx * 3.2; atk.z = vic.z - smp.tz * 3.2;
+      atk.yaw = Math.atan2(smp.tx, smp.tz);
+      atk.s = vic.s - 3.2; atk.sIdx = vic.sIdx; atk.lateral = vic.lateral;
+      atk.y = vic.y;
+      atk.vF = 24; atk.vx = Math.sin(atk.yaw) * 24; atk.vz = Math.cos(atk.yaw) * 24;
+      vic.vF = 9; vic.vx = Math.sin(vic.yaw) * 9; vic.vz = Math.cos(vic.yaw) * 9;
+      vic.spinTimer = 0;
+    },
+    teleportToRamp: function () {
+      var p = race.player;
+      var s = track.length * 0.16 - 26;
+      var smp = track.sampleAt(s);
+      p.x = smp.x; p.z = smp.z; p.s = s; p.sIdx = smp.idx; p.lateral = 0;
+      p.yaw = Math.atan2(smp.tx, smp.tz);
+      p.y = track.groundHeight(s, 0);
+      p.vF = 25; p.vx = Math.sin(p.yaw) * 25; p.vz = Math.cos(p.yaw) * 25;
+      p.airborne = false; p.prevVy = 0;
+    }
+  };
+})();

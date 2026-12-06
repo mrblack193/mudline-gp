@@ -1,27 +1,79 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-<title>Mudline GP — Forest Dirt Racing</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Mudline GP 3D</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<main class="stage">
-  <canvas id="game" width="1024" height="768"></canvas>
-  <button id="btn-start" type="button">START</button>
-  <div class="touch-controls" aria-hidden="true">
-    <div class="touch-left">
-      <button id="btn-left" type="button">◀</button>
-      <button id="btn-right" type="button">▶</button>
-    </div>
-    <div class="touch-right">
-      <button id="btn-brake" type="button">BRAKE</button>
-      <button id="btn-nitro" type="button">NITRO</button>
-      <button id="btn-gas" type="button">GAS</button>
-    </div>
+<div id="game"></div>
+
+<div id="hud" class="hidden">
+  <div id="hud-topleft">
+    <div id="hud-pos">6/6</div>
+    <div id="hud-lap">LAP 1/3</div>
+    <div id="hud-time">0:00.0</div>
   </div>
-</main>
-<script type="module" src="src/main.js"></script>
+  <div id="hud-bottomright">
+    <div id="hud-speed">0 <span>KM/H</span></div>
+    <div id="nitro-wrap"><div id="nitro-label">NITRO</div><div id="nitro-bar"><div id="nitro-fill"></div></div></div>
+  </div>
+  <div id="hud-mute" class="hidden">MUTED (M)</div>
+  <div id="popup"></div>
+  <div id="countdown" class="hidden">3</div>
+</div>
+
+<div id="panel-menu" class="panel">
+  <h1>MUDLINE GP <span>3D</span></h1>
+  <p class="tag">Six cars. Three laps of dirt. Start last, finish first.</p>
+  <div class="controls">
+    <div><b>W / ↑</b> accelerate</div>
+    <div><b>S / ↓</b> brake / reverse</div>
+    <div><b>A D / ← →</b> steer</div>
+    <div><b>Shift</b> nitro</div>
+    <div><b>Space</b> handbrake / drift (charges nitro)</div>
+    <div><b>P / Esc</b> pause &nbsp; <b>M</b> mute</div>
+  </div>
+  <p class="tip">Ram rivals at speed for a TAKEDOWN. Hit the ramps for BIG AIR.</p>
+  <button id="btn-start" class="bigbtn">START RACE</button>
+</div>
+
+<div id="panel-pause" class="panel hidden">
+  <h2>PAUSED</h2>
+  <button id="btn-resume" class="bigbtn">RESUME</button>
+  <button id="btn-restart-pause" class="bigbtn alt">RESTART</button>
+</div>
+
+<div id="panel-results" class="panel hidden">
+  <h2 id="results-title">FINISH</h2>
+  <ol id="results-list"></ol>
+  <button id="btn-restart" class="bigbtn">RACE AGAIN</button>
+</div>
+
+<div id="touch" class="hidden">
+  <div class="touch-left">
+    <button id="t-left" class="tbtn">◀</button>
+    <button id="t-right" class="tbtn">▶</button>
+  </div>
+  <div class="touch-right">
+    <button id="t-drift" class="tbtn small">DRIFT</button>
+    <button id="t-nitro" class="tbtn small">NITRO</button>
+    <button id="t-brake" class="tbtn">▼</button>
+    <button id="t-gas" class="tbtn">▲</button>
+  </div>
+</div>
+
+<div id="confetti"></div>
+
+<script src="vendor/three.min.js"></script>
+<script src="src/track3d.js"></script>
+<script src="src/mechanic.js"></script>
+<script src="src/ai.js"></script>
+<script src="src/cars.js"></script>
+<script src="src/effects.js"></script>
+<script src="src/hud.js"></script>
+<script src="src/sound.js"></script>
+<script src="src/main.js"></script>
 </body>
 </html>

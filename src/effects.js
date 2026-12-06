@@ -1,88 +1,107 @@
-// Particles: dust, sparks, smoke, landing bursts, confetti.
+// effects.js — pooled particles: dust, sparks, smoke. Consumes mechanic events.
+(function () {
+  'use strict';
 
-export function createEffects() {
-  return { particles: [], confetti: [] };
-}
+  var MAX = 1100;
 
-function add(fx, p) {
-  if (fx.particles.length < 900) fx.particles.push(p);
-}
-
-export function spawnDust(fx, x, y, angle, amount = 2) {
-  for (let i = 0; i < amount; i++) {
-    add(fx, {
-      kind: 'dust', x: x + (Math.random() - 0.5) * 14, y: y + (Math.random() - 0.5) * 14,
-      vx: -Math.cos(angle) * 24 + (Math.random() - 0.5) * 30,
-      vy: -Math.sin(angle) * 24 + (Math.random() - 0.5) * 30,
-      life: 0.7 + Math.random() * 0.5, age: 0, size: 5 + Math.random() * 7,
-    });
-  }
-}
-
-export function spawnSparks(fx, x, y, amount = 16) {
-  for (let i = 0; i < amount; i++) {
-    const a = Math.random() * Math.PI * 2, sp = 90 + Math.random() * 240;
-    add(fx, { kind: 'spark', x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.35 + Math.random() * 0.3, age: 0, size: 2 });
-  }
-}
-
-export function spawnSmoke(fx, x, y, amount = 10) {
-  for (let i = 0; i < amount; i++) {
-    add(fx, {
-      kind: 'smoke', x: x + (Math.random() - 0.5) * 18, y: y + (Math.random() - 0.5) * 18,
-      vx: (Math.random() - 0.5) * 40, vy: (Math.random() - 0.5) * 40,
-      life: 0.9 + Math.random() * 0.7, age: 0, size: 7 + Math.random() * 9,
-    });
-  }
-}
-
-export function burstConfetti(fx, x, y) {
-  const colors = ['#ffd23f', '#ff5d8f', '#4cc9f0', '#80ed99', '#ffffff', '#ff9f1c'];
-  for (let i = 0; i < 160; i++) {
-    fx.confetti.push({
-      x: x + (Math.random() - 0.5) * 500, y: y - 260 - Math.random() * 120,
-      vx: (Math.random() - 0.5) * 60, vy: 40 + Math.random() * 90,
-      rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 8,
-      color: colors[i % colors.length], life: 3.4, age: 0,
-    });
-  }
-}
-
-export function updateEffects(fx, dt) {
-  for (const p of fx.particles) {
-    p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt;
-    if (p.kind === 'dust' || p.kind === 'smoke') p.size += 9 * dt;
-  }
-  fx.particles = fx.particles.filter((p) => p.age < p.life);
-  for (const c of fx.confetti) {
-    c.age += dt; c.x += c.vx * dt; c.y += c.vy * dt; c.rot += c.vr * dt;
-  }
-  fx.confetti = fx.confetti.filter((c) => c.age < c.life);
-}
-
-export function drawEffects(ctx, fx) {
-  for (const p of fx.particles) {
-    const t = 1 - p.age / p.life;
-    if (p.kind === 'dust') {
-      ctx.fillStyle = `rgba(196,158,110,${0.35 * t})`;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
-    } else if (p.kind === 'smoke') {
-      ctx.fillStyle = `rgba(90,90,95,${0.4 * t})`;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
-    } else {
-      ctx.strokeStyle = `rgba(255,190,60,${t})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03); ctx.stroke();
+  function createEffects(scene, whitebox) {
+    var positions = new Float32Array(MAX * 3);
+    var colors = new Float32Array(MAX * 3);
+    var parts = [];
+    for (var i = 0; i < MAX; i++) {
+      parts.push({ alive: false, x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, grav: 0, r: 1, g: 1, b: 1 });
+      positions[i * 3 + 1] = -50;
     }
-  }
-}
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    var spriteC = document.createElement('canvas'); spriteC.width = 64; spriteC.height = 64;
+    var sg = spriteC.getContext('2d');
+    var grad = sg.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.6, 'rgba(255,255,255,0.55)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    sg.fillStyle = grad; sg.fillRect(0, 0, 64, 64);
+    var spriteTex = new THREE.CanvasTexture(spriteC);
+    var mat = new THREE.PointsMaterial({ size: 0.85, map: spriteTex, vertexColors: true, transparent: true, opacity: 0.7, depthWrite: false, sizeAttenuation: true });
+    var points = new THREE.Points(geo, mat);
+    points.frustumCulled = false;
+    points.name = 'fx_particles';
+    if (!whitebox) scene.add(points);
+    var cursor = 0;
 
-export function drawConfetti(ctx, fx) {
-  for (const c of fx.confetti) {
-    ctx.save();
-    ctx.translate(c.x, c.y); ctx.rotate(c.rot);
-    ctx.fillStyle = c.color;
-    ctx.fillRect(-4, -2.5, 8, 5);
-    ctx.restore();
+    function spawn(x, y, z, vx, vy, vz, life, r, g, b, grav) {
+      if (whitebox) return;
+      var p = parts[cursor];
+      cursor = (cursor + 1) % MAX;
+      p.alive = true; p.x = x; p.y = y; p.z = z;
+      p.vx = vx; p.vy = vy; p.vz = vz;
+      p.life = life; p.maxLife = life; p.grav = grav || 0;
+      p.r = r; p.g = g; p.b = b;
+    }
+
+    function dust(x, y, z, n, spread) {
+      for (var i = 0; i < n; i++) {
+        spawn(
+          x + (Math.random() - 0.5) * spread, y + Math.random() * 0.3, z + (Math.random() - 0.5) * spread,
+          (Math.random() - 0.5) * 2.2, 0.8 + Math.random() * 1.6, (Math.random() - 0.5) * 2.2,
+          0.5 + Math.random() * 0.5, 0.76, 0.63, 0.45, -0.6
+        );
+      }
+    }
+    function sparks(x, y, z, n) {
+      for (var i = 0; i < n; i++) {
+        var a = Math.random() * Math.PI * 2, sp = 3 + Math.random() * 7;
+        spawn(x, y + 0.5, z, Math.cos(a) * sp, 2 + Math.random() * 4, Math.sin(a) * sp,
+          0.3 + Math.random() * 0.4, 1, 0.62, 0.15, 14);
+      }
+    }
+    function smoke(x, y, z, n) {
+      for (var i = 0; i < n; i++) {
+        spawn(x + (Math.random() - 0.5), y + 0.6, z + (Math.random() - 0.5),
+          (Math.random() - 0.5) * 1.4, 1.4 + Math.random() * 1.6, (Math.random() - 0.5) * 1.4,
+          0.7 + Math.random() * 0.7, 0.35, 0.35, 0.38, -1);
+      }
+    }
+
+    function onEvent(ev) {
+      if (ev.type === 'takedown') { sparks(ev.x, ev.y, ev.z, 26); smoke(ev.x, ev.y, ev.z, 12); dust(ev.x, ev.y, ev.z, 10, 2); }
+      else if (ev.type === 'bump') { sparks(ev.x, ev.y, ev.z, 8); }
+      else if (ev.type === 'land') { dust(ev.x, ev.y, ev.z, ev.airTime > 0.4 ? 22 : 8, 2.4); }
+    }
+
+    function update(dt, race) {
+      if (whitebox) return;
+      // continuous dust: drifting / offroad / spinning cars
+      race.cars.forEach(function (car) {
+        if (car.airborne) return;
+        var sp = Math.abs(car.vF);
+        if (sp < 4) return;
+        var bx = car.x - Math.sin(car.yaw) * 1.6, bz = car.z - Math.cos(car.yaw) * 1.6;
+        if (car.drifting || car.spinTimer > 0) dust(bx, car.y + 0.15, bz, 2, 1.2);
+        else if (car.offroad) dust(bx, car.y + 0.15, bz, 2, 1.4);
+        else if (Math.random() < 0.35) dust(bx, car.y + 0.12, bz, 1, 0.8);
+        if (car.spinTimer > 0 && Math.random() < 0.5) smoke(car.x, car.y, car.z, 1);
+      });
+
+      for (var i = 0; i < MAX; i++) {
+        var p = parts[i];
+        if (!p.alive) continue;
+        p.life -= dt;
+        if (p.life <= 0) { p.alive = false; positions[i * 3 + 1] = -50; continue; }
+        p.vy -= p.grav * dt;
+        p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+        if (p.y < 0.05) p.y = 0.05;
+        positions[i * 3] = p.x; positions[i * 3 + 1] = p.y; positions[i * 3 + 2] = p.z;
+        var fade = 0.35 + 0.65 * (p.life / p.maxLife);
+        colors[i * 3] = p.r * fade; colors[i * 3 + 1] = p.g * fade; colors[i * 3 + 2] = p.b * fade;
+      }
+      geo.attributes.position.needsUpdate = true;
+      geo.attributes.color.needsUpdate = true;
+    }
+
+    return { onEvent: onEvent, update: update, dust: dust };
   }
-}
+
+  window.MudEffects = { createEffects: createEffects };
+})();

@@ -1,41 +1,75 @@
-# Mudline GP — GameFactory-3A rebuild plan
+# Mudline GP 3D — design brief & TODO
 
-## Brief (defaults stated)
-- Engine: plain web (vanilla canvas, no libraries, no network). Target: desktop + mobile browser.
-- Genre/loop: top-down off-road forest racer. Player starts 6th of 6, 3 laps; overtake, takedown rivals, spend nitro, catch big air off ramps, finish first for confetti.
-- Deliverables: playable game at https://mrblack193.github.io/mudline-gp/, screenshots, gameplay clip.
-- Acceptance: full race playable start to finish (countdown → race → finish → restart), readable HUD (position, lap, time, KM/H, nitro), readable event feedback (OVERTAKE / TAKEDOWN / NITRO / BIG AIR / TAKES THE LEAD), pause works.
+## Brief (2026-12-06 rebuild)
+Minhk: the previous rebuild "looked the same as before". This rebuild is a
+visibly different game at a glance: **third-person chase-camera 3D** dirt
+racing (three.js), replacing the 2D top-down canvas version.
 
-## Chapter flow
-1. Title (entry: page load; exit: Start/Enter) → 2. Countdown (3.2s; exit: GO) → 3. Race (3 laps; exit: player crosses finish) → 4. Finished (results + confetti; exit: restart to countdown). Pause overlays chapter 3.
+- Engine: three.js 0.158.0 vendored locally (`vendor/three.min.js`, MIT, see
+  PROVENANCE.md). No network requests at runtime.
+- Genre/loop: 6-car dirt circuit race, player starts 6th, 3 laps. Chase
+  camera. Drift to charge nitro, ram rivals for takedowns, hit ramps for air.
+- Platform: browser (GitHub Pages), keyboard + touch buttons.
+- Acceptance: full race completable; takedown on hard hits; nitro raises top
+  speed; ramps produce airborne time; pause holds time; restart resets;
+  whitebox screenshot before refined pass; final screenshots + gameplay clip;
+  headless play validation with numbers.
 
-## Assets (stable IDs; whitebox placeholder → refined)
-- A1 track-dirt: flat band → dirt road with ruts, edge shading, speckles.
-- A2 start-line: white bar → checkered line.
-- A3 ramp: gray wedge → wooden ramp with chevrons.
-- A4 forest: green blobs → layered trees with shadows, rocks, grass patches.
-- A5 car: colored rect + label → shaded car sprite, wheels, shadow, distinct colors, airborne lift.
-- A6 fx-dust / A7 fx-sparks / A8 fx-smoke / A9 fx-confetti: none → particle systems.
-- A10 hud: plain text → position/lap/time/speed/nitro bar + minimap + popups.
-- A11 audio: none → WebAudio engine pitch by speed, skid, crash, beeps.
+## Flow
+menu (start panel, controls) → countdown 3-2-1-GO → racing (3 laps) →
+results (finishing order + confetti) → restart. Pause P/Esc anytime in race.
 
-## Mechanic contract
-- State: phase, raceTime, lap, cars (position rank, speed, nitro, airborne), results.
-- Events: go, overtake, lead, takedown, bump, nitro, bigair, landed, finish.
-- Commands: start, pause/resume, restart, setInput.
-- UI/effects/camera/sound consume events only; no gameplay rules in presentation.
+## Asset IDs (whitebox → refined, same IDs)
+- `track_ribbon` — CatmullRom spline dirt ribbon w/ banks + ramps
+- `ground_grass` — grass plane
+- `prop_tree`, `prop_rock`, `prop_gantry` — off-track dressing
+- `car_player`, `car_ai_1..5` — primitive cars (body/cabin/4 wheels/spoiler)
+- `fx_dust`, `fx_sparks`, `fx_smoke`, `fx_nitro_flame`, `fx_confetti`
+- `hud_*` — DOM overlay (position/lap/time/speed/nitro/popups/panels)
+- `sfx_engine`, `sfx_skid`, `sfx_crash`, `sfx_countdown`, `sfx_popup`
 
-## TODO + evidence
-- [x] Brief + plan written.
-- [x] Whitebox playable (flat shapes, ?whitebox=1) — evidence: screenshots/whitebox.png (A5-labeled cars, A3 ramps, flat road, readable HUD line).
-- [x] Assets refined in whitebox (A1–A11), same IDs/contracts: procedural dirt road with ruts/edges, checkered start, wooden ramps, layered forest, shaded cars with shadows, dust/spark/smoke/confetti particles, HUD + minimap, WebAudio engine/skid/crash.
-- [x] Feel pass: camera lookahead with exponential damping, speed lines above 200 KM/H or on nitro, takedown shake + flash (presentation only, gameplay never frozen), landing dust.
-- [x] Mechanic separation: src/mechanic.js owns state/events/commands; main.js/render/effects/sound consume events.
-- [x] Validation play pass: headless full race finished rank 2 in 103.7s (5 overtakes, 6 nitro uses, 6 big airs), forced takedown triggered, nitro straight-line 261 → 385 px/s, pause holds race time, restart resets to countdown. Evidence: screenshots/race.png, takedown.png, winner.png + gameplay.mp4 (18s, 540 frames) reviewed frame by frame.
-- [x] Deploy: push + gh-pages refresh, HTTP 200 verified.
+## Module ownership
+- `src/track3d.js` — spline math API + track/ground/prop meshes
+- `src/mechanic.js` — race state, car physics, collisions, nitro, laps, events
+- `src/ai.js` — AI driver inputs (spline following, rubber-banding)
+- `src/cars.js` — car meshes + visual sync (wheel spin/steer, body pitch/roll)
+- `src/effects.js` — particle systems + nitro flame
+- `src/hud.js` — DOM HUD/panels/popups, consumes mechanic events
+- `src/sound.js` — WebAudio synth, consumes events + player state
+- `src/main.js` — boot, input, chase camera, loop, test hooks
 
-## Findings log (symptom → layer → fix → re-verified)
-- Overtake counter hit 175 (rank oscillation counted every frame) → mechanic → count only new best rank → re-verified: 5 overtakes in full race.
-- HUD lap/time text overlapped ("LAP 1/30:01.8") → UI → widened panel, moved time → re-verified in race.png and gameplay frames.
-- Takedown screenshot showed OVERTAKE popup (sim kept running during capture) → capture staging → freeze sim under ?shot → re-verified: takedown.png shows TAKEDOWN!.
-- Screenshot bottom cut off (headless viewport shorter than window) → capture setup → taller window + crop → re-verified: full 1024×768 frame, HUD complete.
+## TODO evidence
+- [x] Brief + plan (this file)
+- [x] three.js vendored + PROVENANCE.md
+- [x] 3D whitebox playable (?whitebox=1) — screenshots/whitebox3d.png
+- [x] Refined assets (textures, props, effects, HUD)
+- [x] Headless play validation (numbers in findings log)
+- [x] Screenshots race/takedown/winner + gameplay.mp4 (18 s, 1024×768)
+- [ ] Deploy gh-pages, HTTP 200 verified
+
+## Findings log
+Headless validation (Chromium + scripted sim hooks, autopilot player):
+- Full race: finished 3 laps in 109.6 s, player P5; field spread 105.7–109.6 s.
+- Takedown test: player takedowns 0 → 1; victim spin timer 1.33 s at check.
+- Nitro test: max speed 23.4 m/s without nitro vs 28.6 m/s with nitro active
+  on the same autopilot route (base top 27, nitro top 38 by design).
+- Jump test: ramp launch produced airborne time 0.92 s (race max air 1.4 s).
+- Pause test: race time held at 2.78 s across 120 paused steps, resumed to 3.78 s.
+- Restart test: reset to countdown, time 0, player back to P6 on the grid.
+
+Defects found in screenshot review and fixed:
+- Track ribbon triangle winding made normals point down; the top surface was
+  backface-culled and cars looked like they drove on grass. Winding flipped.
+- Countdown text could linger in stepped captures; test hook no longer drains
+  HUD events and HUD defensively hides the countdown once racing.
+- Grid slots 4/5 tied on progress; grid staggered so the player starts P6.
+- Lap counting was off by one (grid is before the line): finish now requires
+  the 4th crossing, HUD shows LAP 1/3 after the first crossing.
+- Results list double-numbered ("1. 1. YOU"); list styling fixed.
+- Square dust particles replaced with a soft round sprite; banks softened;
+  results camera orbits the player instead of sitting in the gantry.
+- TAKEDOWN popup could be overwritten instantly by OVERTAKE; takedown popups
+  now hold priority for 2.6 s.
+- Winner screenshot is staged (player placed ahead on the final lap) to show
+  the P1 results screen with confetti; unstaged validation races above are
+  the completion evidence.
