@@ -45,7 +45,7 @@ results (finishing order + confetti) → restart. Pause P/Esc anytime in race.
 - [x] Refined assets (textures, props, effects, HUD)
 - [x] Headless play validation (numbers in findings log)
 - [x] Screenshots race/takedown/winner + gameplay.mp4 (18 s, 1024×768)
-- [ ] Deploy gh-pages, HTTP 200 verified
+- [x] Deploy gh-pages, HTTP 200 verified (served index references the 3D build)
 
 ## Findings log
 Headless validation (Chromium + scripted sim hooks, autopilot player):
