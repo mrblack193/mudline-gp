@@ -166,8 +166,68 @@ export function drawScene(ctx, state) {
   drawConfetti(ctx, fx);
   ctx.restore();
 
+  if (state.speedLines) drawSpeedLines(ctx, view, player);
   drawHUD(ctx, state);
   drawMinimap(ctx, track, cars, view);
+  if (state.flash > 0) {
+    ctx.fillStyle = `rgba(255,240,200,${(state.flash * 0.5).toFixed(3)})`;
+    ctx.fillRect(0, 0, view.width, view.height);
+  }
+  if (state.popup) drawPopup(ctx, state.popup, view);
+  if (state.phase === 'countdown') drawCountdown(ctx, state, view);
+  if (state.phase === 'title') drawTitle(ctx, view);
+  if (state.phase === 'paused') drawPaused(ctx, view);
+  if (state.phase === 'finished') drawResults(ctx, state, view);
+}
+
+function drawSpeedLines(ctx, view, player) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 2;
+  const cx = view.width / 2, cy = view.height / 2;
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2 + (player.x + player.y) * 0.001;
+    const r1 = 300 + (i % 3) * 40, r2 = r1 + 70;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Whitebox: flat placeholder shapes with asset-ID labels (GameFactory step 3 evidence).
+export function drawWhitebox(ctx, state) {
+  const { track, cars, camera, view } = state;
+  ctx.fillStyle = '#3a3f44';
+  ctx.fillRect(0, 0, view.width, view.height);
+  ctx.save();
+  ctx.translate(-camera.x, -camera.y);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  tracePath(ctx, track); ctx.strokeStyle = '#8a8f96'; ctx.lineWidth = ROAD_WIDTH; ctx.stroke();
+  tracePath(ctx, track); ctx.strokeStyle = '#d7dade'; ctx.lineWidth = 3; ctx.stroke();
+  for (const rampIndex of track.ramps) {
+    const s = sampleAt(track, rampIndex);
+    ctx.fillStyle = '#c9ced6';
+    ctx.fillRect(s.x - 14, s.y - 14, 28, 28);
+    ctx.fillStyle = '#22262b'; ctx.font = 'bold 11px monospace';
+    ctx.fillText('A3', s.x - 8, s.y + 4);
+  }
+  for (const car of cars) {
+    ctx.save();
+    ctx.translate(car.x, car.y);
+    ctx.rotate(car.angle);
+    ctx.fillStyle = car.color;
+    ctx.fillRect(-19, -11, 38, 22);
+    ctx.fillStyle = '#14181d';
+    ctx.fillRect(8, -3, 10, 6);
+    ctx.restore();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`A5 ${car.name}`, car.x, car.y - 20);
+  }
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 18px monospace'; ctx.textAlign = 'left';
+  ctx.fillText(`WHITEBOX  POS ${state.player.rank}/6  LAP ${state.lap}/3  ${speedKmh(state.player)} KM/H  NITRO ${Math.round(state.player.nitro)}`, 16, 30);
   if (state.popup) drawPopup(ctx, state.popup, view);
   if (state.phase === 'countdown') drawCountdown(ctx, state, view);
   if (state.phase === 'title') drawTitle(ctx, view);
@@ -182,7 +242,7 @@ function panel(ctx, x, y, w, h) {
 
 function drawHUD(ctx, state) {
   const { player, view } = state;
-  panel(ctx, 14, 14, 150, 92);
+  panel(ctx, 14, 14, 176, 92);
   ctx.fillStyle = '#ffd23f';
   ctx.font = 'bold 40px system-ui, sans-serif';
   ctx.fillText(`${player.rank}/6`, 28, 58);
@@ -190,7 +250,7 @@ function drawHUD(ctx, state) {
   ctx.font = 'bold 17px system-ui, sans-serif';
   ctx.fillText(`LAP ${Math.min(state.lap, 3)}/3`, 28, 84);
   ctx.font = '15px system-ui, sans-serif';
-  ctx.fillText(formatTime(state.raceTime), 92, 84);
+  ctx.fillText(formatTime(state.raceTime), 112, 84);
 
   panel(ctx, view.width - 214, view.height - 118, 200, 104);
   ctx.fillStyle = '#fff';
